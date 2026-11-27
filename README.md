@@ -45,6 +45,13 @@ preset, without the style rules `bare_using` and `string_concat_style`. A `# NOL
 findings, and an unused `# NOLINT` is an error. An editor's language server looks for a `JuliaLint.toml` from the source
 file upward instead, so it shows the default rules.
 
+`make test` runs the tests in one process. `make test TEST_RUNNERS=<count>` runs them in that many processes, each with
+4 threads. The processes share one NestedTests run, in a new directory under `.nested_tests`. Its name is the time and
+the host (e.g. `2026-11-25.14-03-07.n106`). The timings of past runs guide the next ones, so the directory is kept. The
+caller chooses the CPUs, e.g. `taskset -c 0-31,64-95 make -j ci TEST_RUNNERS=8`. `deps/test.sh <prefix>...` runs only
+the tests with these prefixes. `TEST_RUNNERS=8 deps/test.sh -c .nested_tests/<run>` continues a failed run, and runs
+only the tests which didn't pass in it. After either, the next build runs all the tests again.
+
 Each tool is pinned to an exact version in the `[compat]` of its environment, so every package, worktree and clone is
 checked by the same tools. A dependency of a tool environment which a package also depends on is not pinned, and
 follows the packages. `julia pin_tools.jl ~/data/src`, run here, moves the pins to the latest versions which resolve
@@ -58,8 +65,8 @@ moves them.
 The packages are developed side by side in one directory, which is itself a workspace over all of them. They then share
 one `Manifest.toml`, so a package is compiled once for itself and for every package which uses it. A worktree of a
 package needs its siblings beside it. `make worktree TAG=<tag>` creates a worktree of the package beside it (e.g.
-`DataAxesFormats.jl.gate`), with a copy of the shared manifest. It uses the live trees of its siblings and their
-compiled files. Add `COMMIT=<commit>` to check out another commit than `HEAD`.
+`DataAxesFormats.jl.gate`), with a copy of the shared manifest and of `.nested_tests`. It uses the live trees of its
+siblings and their compiled files. Add `COMMIT=<commit>` to check out another commit than `HEAD`.
 
 `make fetch_tools` copies the files of this repository into the package's `deps/`. It also writes
 `deps/tools_version`, with the commit and a hash of each file. The last step of `make ci` verifies the files still
