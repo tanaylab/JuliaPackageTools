@@ -28,15 +28,5 @@ if manifest_path !== nothing && isfile(manifest_path)
     end
 end
 
-# The NestedTests runs of the package, so the worktree's runs start with their timings. NestedTests orders the runs by
-# the `ctime` of their files, so they are copied in the order of their names, which is the order of their times.
-runs_directory = joinpath(PACKAGE_DIRECTORY, ".nested_tests")
-if isdir(runs_directory)
-    mkdir(joinpath(WORKTREE_DIRECTORY, ".nested_tests"))
-    for name in readdir(runs_directory)
-        cp(joinpath(runs_directory, name), joinpath(WORKTREE_DIRECTORY, ".nested_tests", name))
-    end
-end
-
 println("Created: $(WORKTREE_DIRECTORY)")
 println("Remove it with: git worktree remove --force $(WORKTREE_DIRECTORY)")
