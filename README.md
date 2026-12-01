@@ -8,7 +8,9 @@ just works. The root of this repository mirrors that `deps/` directory. Only thi
 
 A package's `Makefile` includes `deps/common.mk`, then adds any rules of its own. The package name and the
 documentation version are read from the package's `Project.toml`. `make -j ci` runs the independent stages in
-parallel.
+parallel. Each stage writes its output to its own log, `deps/<stage>.log`, which grows while the stage runs. If a stage
+fails, its log is printed next to make's error. The build goes on after a stage fails, so one run shows the errors of
+every stage which can run. A package's `.gitignore` lists `deps/*.log`.
 
 Everything package-specific about the documentation is in the package's `docs/metadata.toml`. Package-only
 scripts stay in the package's own `deps/`, beside the shared ones.
