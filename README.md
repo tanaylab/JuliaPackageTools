@@ -74,6 +74,10 @@ package needs its siblings beside it. `make worktree TAG=<tag>` creates a worktr
 `DataAxesFormats.jl.gate`), with a copy of the shared manifest. It uses the live trees of its
 siblings and their compiled files. Add `COMMIT=<commit>` to check out another commit than `HEAD`.
 
+`make remove_worktree TAG=<tag>` removes the worktree, and deletes the cache files Julia compiled for its projects. It
+refuses if the worktree has uncommitted changes, or if its `HEAD` is on no branch, local or remote. Add `FORCE=1` to
+remove it anyway. It deletes only the cache files of the `julia` it runs with.
+
 `make fetch_tools` copies the files of this repository into the package's `deps/`. It also writes
 `deps/tools_version`, with the commit and a hash of each file. The last step of `make ci` verifies the files still
 match these hashes. To try a change, edit it in one package's `deps/` and run `make ci` there: every check runs, and
