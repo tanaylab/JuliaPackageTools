@@ -26,23 +26,17 @@ function write_code_lines(root_module::Module, table_path::AbstractString)::Noth
         end
     end
 
-    path_per_file = Dict{Symbol, String}()
     source_lines_per_path = Dict{String, Vector{String}}()
-    source_lines_of_path(path::String) = get!(() -> readlines(path), source_lines_per_path, path)
     code_lines = Set{Tuple{String, Int}}()
-    foreach_module_method(package_modules(root_module)) do method
+    foreach_package_method(package_modules(root_module), Set{String}(keys(relative_path_per_path))) do method, path
+        source_lines = get!(() -> readlines(path), source_lines_per_path, path)
         code = Base.uncompressed_ir(method)
-        method_path = real_path_of_file(path_per_file, method.file)
-        if haskey(relative_path_per_path, method_path) &&
-           is_generated_constructor(code, method, source_lines_of_path(method_path))
-            return nothing
-        end
-        # The lines of a method's code may be in another file than the method, e.g. the body of a `@barrier`.
-        for position in eachindex(code.code)
-            for line_info in Base.IRShow.buildLineInfoNode(code.debuginfo, method, position)
-                path = real_path_of_file(path_per_file, line_info.file)
-                if haskey(relative_path_per_path, path) && 1 <= line_info.line <= length(source_lines_of_path(path))
-                    push!(code_lines, (path, Int(line_info.line)))
+        if !is_generated_constructor(code, method, source_lines)
+            for position in eachindex(code.code)
+                for line_info in Base.IRShow.buildLineInfoNode(code.debuginfo, method, position)
+                    if line_info.file == method.file && 1 <= line_info.line <= length(source_lines)
+                        push!(code_lines, (path, Int(line_info.line)))
+                    end
                 end
             end
         end
