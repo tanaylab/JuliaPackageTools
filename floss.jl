@@ -3,6 +3,8 @@ using TOML
 
 using Base.JuliaSyntax: @K_str, children, kind, parseall, source_line, sourcetext, SyntaxNode
 
+include("package_methods.jl")
+
 PACKAGE_NAME = TOML.parsefile("Project.toml")["name"]
 
 # The module-level assignments of a file which are neither `const` nor typed (`name::Type = value`), as `(line_number,
@@ -193,23 +195,6 @@ function boxed_variables(modules::Set{Module}, paths::Set{String})::Vector{Tuple
         return nothing
     end
     return sort!(collect(boxed))
-end
-
-# Call `visit(method, path)` for each method of the `modules` which has a body and is defined in the `paths`.
-function foreach_package_method(visit::Function, modules::Set{Module}, paths::Set{String})::Nothing
-    path_per_file = Dict{Symbol, String}()
-    Base.visit(Core.methodtable) do method
-        if method.module in modules && method.source !== nothing
-            path = get!(path_per_file, method.file) do
-                return isfile(String(method.file)) ? realpath(String(method.file)) : ""
-            end
-            if path in paths
-                visit(method, path)
-            end
-        end
-        return nothing
-    end
-    return nothing
 end
 
 # A boxed variable is created by `slot = Core.Box()` (or `Core.Box(argument)`) at the start of its scope. Each
@@ -500,6 +485,9 @@ end
 # computed from it by an allowed call, or held in a variable, and a closure capturing it. A typeassert to a concrete
 # type, or to a `reader_type`, gives a value of known type.
 #
+# A function of the `modules` which returns a value of unknown type is also a source of such values, and so is a call
+# given such a function. So the methods are checked again until no more such functions are found.
+#
 # Not seen: a value of unknown type from any other source (e.g. an abstract field), and the arguments of a method.
 function unknown_type_calls(
     modules::Set{Module},
@@ -507,23 +495,62 @@ function unknown_type_calls(
     source_module::Module,
     reader_type::Type,
 )::Vector{Tuple{String, Int, String}}
-    calls = Set{Tuple{String, Int, String}}()
     is_known_return_per_callee = IdDict{Any, Bool}()
-    foreach_package_method(modules, paths) do method, path
-        collect_unknown_type_calls!(calls, is_known_return_per_callee, source_module, reader_type, method, path)
-        return nothing
+    unknown_return_functions = Base.IdSet{Any}()
+    while true
+        calls = Set{Tuple{String, Int, String}}()
+        did_find_function = false
+        foreach_package_method(modules, paths) do method, path
+            is_unknown_return = collect_unknown_type_calls!(
+                calls,
+                is_known_return_per_callee,
+                unknown_return_functions,
+                source_module,
+                reader_type,
+                method,
+                path,
+            )
+            returning_function = method_function(method)
+            if is_unknown_return && returning_function !== nothing && !(returning_function in unknown_return_functions)
+                push!(unknown_return_functions, returning_function)
+                did_find_function = true
+            end
+            return nothing
+        end
+        if !did_find_function
+            return sort!(collect(calls))
+        end
     end
-    return sort!(collect(calls))
 end
 
+# The function a method belongs to, or `nothing` for a closure which captures variables. The method which passes the
+# keyword arguments of a call belongs to `Core.kwcall`, so it gives the function which is called.
+function method_function(method::Method)::Any
+    signature = Base.unwrap_unionall(method.sig)
+    if !(signature isa DataType)
+        return nothing
+    end
+    function_type = signature.parameters[1]
+    if function_type === typeof(Core.kwcall) && length(signature.parameters) >= 3
+        function_type = signature.parameters[3]
+    end
+    if function_type isa DataType && isdefined(function_type, :instance)
+        return function_type.instance
+    else
+        return nothing
+    end
+end
+
+# Collect the calls on values of unknown type in a method, and return whether it returns such a value.
 function collect_unknown_type_calls!(
     calls::Set{Tuple{String, Int, String}},
     is_known_return_per_callee::IdDict{Any, Bool},
+    unknown_return_functions::Base.IdSet{Any},
     source_module::Module,
     reader_type::Type,
     method::Method,
     path::String,
-)::Nothing
+)::Bool
     code = Base.uncompressed_ir(method)
 
     # The slots of the arguments declared as the `reader_type` (the first slot is the function itself).
@@ -546,7 +573,9 @@ function collect_unknown_type_calls!(
         if is_call_of(asserted, :typeassert) && asserted.args[2] isa Core.SSAValue
             converted_position = asserted.args[2].id
             converted = code.code[converted_position]
-            if converted isa Expr && converted.head == :call && converted.args[1] == GlobalRef(Base, :convert) &&
+            if converted isa Expr &&
+               converted.head == :call &&
+               converted.args[1] == GlobalRef(Base, :convert) &&
                converted.args[2] == asserted.args[3]
                 push!(declared_conversion_positions, converted_position)
             end
@@ -581,6 +610,7 @@ function collect_unknown_type_calls!(
                     source_module,
                     reader_type,
                     is_known_return_per_callee,
+                    unknown_return_functions,
                 )
                 if problem !== nothing && !haskey(problem_per_position, position)
                     problem_per_position[position] = problem
@@ -609,7 +639,15 @@ function collect_unknown_type_calls!(
     for (position, problem) in problem_per_position
         push!(calls, (path, statement_line(code, method, position, method.line), problem))
     end
-    return nothing
+    # A declared return type of known type makes the returned value known, though its slot holds the value of unknown
+    # type before it is converted.
+    return any(enumerate(code.code)) do (position, statement)
+        if !(statement isa Core.ReturnNode && isdefined(statement, :val) && is_tainted(statement.val))
+            return false
+        end
+        declared_type = returned_asserted_type(code, position)
+        return declared_type === nothing || !is_known_type_value(code, declared_type, reader_type)
+    end
 end
 
 # Whether the result of a call is a value of unknown type, and the problem it is (or `nothing`). Only the first call on
@@ -622,6 +660,7 @@ function unknown_type_call_effect(
     source_module::Module,
     reader_type::Type,
     is_known_return_per_callee::IdDict{Any, Bool},
+    unknown_return_functions::Base.IdSet{Any},
 )::Tuple{Bool, Union{String, Nothing}}
     # The named tuple of a keyword call's arguments only packs them, so the keyword call itself is checked.
     constructed = expression.args[1]
@@ -646,13 +685,20 @@ function unknown_type_call_effect(
     if is_source_callee && !cached_has_known_return(is_known_return_per_callee, callee, reader_type)
         return (true, nothing)
     end
-    if callee === Base.getindex && !isempty(arguments) && arguments[1] isa Core.SlotNumber &&
+    if callee === Base.getindex &&
+       !isempty(arguments) &&
+       arguments[1] isa Core.SlotNumber &&
        arguments[1].id in reader_slots
         return (true, nothing)
     end
 
+    # A call given such a function (e.g. `map(f, ...)`, or the call of a wrapping macro's inner function) may return
+    # what it returns.
     if !any(is_tainted, arguments)
-        return (false, nothing)
+        is_unknown_result =
+            callee in unknown_return_functions ||
+            any(argument -> resolved_callee(code, argument) in unknown_return_functions, arguments)
+        return (is_unknown_result, nothing)
     end
 
     if callee === Core.typeassert
@@ -727,8 +773,8 @@ function has_known_method_return(callee::Function, callee_method::Method, reader
 end
 
 # Whether a method declares a return type which is concrete once the method's static parameters are fixed, e.g.
-# `Vector{T}` for a method `where {T <: Integer}`. Arguments of known types fix them. Inference doesn't give such a type,
-# so this reads it from the lowered code, where each `return` asserts it.
+# `Vector{T}` for a method `where {T <: Integer}`. Arguments of known types fix them. Inference doesn't give such a
+# type, so this reads it from the lowered code, where each `return` asserts it.
 function is_fixed_by_static_parameters(method::Method)::Bool
     if method.source === nothing
         return false
@@ -1099,6 +1145,40 @@ function calls_on_shadowed_data()::Int
     return length(values)  # UNKNOWN length
 end
 
+# Functions of the package which return a value of unknown type: directly, and through another one (with a keyword
+# argument). One more declares a concrete return type, which makes its result known.
+function package_data(data::FakeDaf.Reader)::AbstractVector
+    return FakeDaf.get_data(data, "x")
+end
+
+function named_package_data(data::FakeDaf.Reader; name::AbstractString)::AbstractVector
+    return name == "x" ? package_data(data) : FakeDaf.get_named_data(data; name)
+end
+
+function typed_package_data(data::FakeDaf.Reader)::Vector{Int}
+    return FakeDaf.get_data(data, "x")
+end
+
+function calls_on_package_data(data::FakeDaf.Reader)::Int
+    values = package_data(data)
+    return length(values)  # UNKNOWN length
+end
+
+function calls_on_named_package_data(data::FakeDaf.Reader)::Int
+    values = named_package_data(data; name = "x")
+    return length(values)  # UNKNOWN length
+end
+
+function calls_on_typed_package_data(data::FakeDaf.Reader)::Int
+    values = typed_package_data(data)
+    return length(values)
+end
+
+function calls_on_mapped_package_data(data::FakeDaf.Reader)::Int
+    values_per_data = map(package_data, [data])
+    return length(values_per_data)  # UNKNOWN length
+end
+
 end  # module
 
 # Verify the rules find exactly the known cases. The boxed variables are found through Julia internals, which a new
@@ -1150,7 +1230,7 @@ function self_test()::Nothing
             FlossFixtures.FakeDaf.Reader,
         )
     ]
-    if found_unknown != expected_unknown || length(expected_unknown) != 8
+    if found_unknown != expected_unknown || length(expected_unknown) != 11
         error("floss self-test failed: calls on values of unknown type: $(found_unknown) expected: $(expected_unknown)")
     end
 
@@ -1267,25 +1347,6 @@ function loaded_package_module(name::AbstractString)::Union{Module, Nothing}
         end
     end
     return nothing
-end
-
-# The modules of the package: its own and all its submodules.
-function package_modules(root_module::Module)::Set{Module}
-    modules = Set{Module}([root_module])
-    pending = [root_module]
-    while !isempty(pending)
-        parent_module = pop!(pending)
-        for name in names(parent_module; all = true)
-            if isdefined(parent_module, name)
-                value = getfield(parent_module, name)
-                if value isa Module && value !== parent_module && parentmodule(value) === parent_module
-                    push!(modules, value)
-                    push!(pending, value)
-                end
-            end
-        end
-    end
-    return modules
 end
 
 function floss(root_module::Module)::Nothing
