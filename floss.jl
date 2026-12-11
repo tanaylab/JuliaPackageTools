@@ -492,6 +492,347 @@ function is_random_generator_name(name::Symbol)::Bool
     return name == :rng || endswith(String(name), "_rng")
 end
 
+# The calls on values of unknown type in the methods of the `modules` defined in the `paths`, as `(path, line_number,
+# problem)` (`JULIA_RULES.md` item 21). Such a value is the result of a call of a function of the `source_module` whose
+# declared return type is neither concrete nor a `reader_type` (a `Daf` object), or of indexing an argument declared as
+# a `reader_type` (a query). It may only be passed on: to a function of the `source_module`, to `Core.invokelatest` (a
+# barrier), to a builtin (e.g. into a tuple), or returned. Any other call on it is reported. So is a call on a value
+# computed from it by an allowed call, or held in a variable, and a closure capturing it. A typeassert to a concrete
+# type, or to a `reader_type`, gives a value of known type.
+#
+# Not seen: a value of unknown type from any other source (e.g. an abstract field), and the arguments of a method.
+function unknown_type_calls(
+    modules::Set{Module},
+    paths::Set{String},
+    source_module::Module,
+    reader_type::Type,
+)::Vector{Tuple{String, Int, String}}
+    calls = Set{Tuple{String, Int, String}}()
+    is_known_return_per_callee = IdDict{Any, Bool}()
+    foreach_package_method(modules, paths) do method, path
+        collect_unknown_type_calls!(calls, is_known_return_per_callee, source_module, reader_type, method, path)
+        return nothing
+    end
+    return sort!(collect(calls))
+end
+
+function collect_unknown_type_calls!(
+    calls::Set{Tuple{String, Int, String}},
+    is_known_return_per_callee::IdDict{Any, Bool},
+    source_module::Module,
+    reader_type::Type,
+    method::Method,
+    path::String,
+)::Nothing
+    code = Base.uncompressed_ir(method)
+
+    # The slots of the arguments declared as the `reader_type` (the first slot is the function itself).
+    reader_slots = Set{Int}()
+    signature = Base.unwrap_unionall(method.sig)
+    if signature isa DataType
+        for (slot, parameter) in enumerate(signature.parameters)
+            parameter = parameter isa TypeVar ? parameter.ub : parameter
+            if slot > 1 && parameter isa Type && parameter !== Union{} && parameter <: reader_type
+                push!(reader_slots, slot)
+            end
+        end
+    end
+
+    # The conversions to a declared type, which the lowering adds for a declared return type or a typed variable:
+    # `typeassert(convert(T, value), T)`.
+    declared_conversion_positions = Set{Int}()
+    for statement in code.code
+        asserted = unassigned_expression(statement)
+        if is_call_of(asserted, :typeassert) && asserted.args[2] isa Core.SSAValue
+            converted_position = asserted.args[2].id
+            converted = code.code[converted_position]
+            if converted isa Expr && converted.head == :call && converted.args[1] == GlobalRef(Base, :convert) &&
+               converted.args[2] == asserted.args[3]
+                push!(declared_conversion_positions, converted_position)
+            end
+        end
+    end
+
+    tainted_values = Set{Int}()
+    tainted_slots = Set{Int}()
+    problem_per_position = Dict{Int, String}()
+    is_tainted(value::Any)::Bool =
+        (value isa Core.SSAValue && value.id in tainted_values) ||
+        (value isa Core.SlotNumber && value.id in tainted_slots)
+
+    # A loop may use a variable before the statement which taints it, so this repeats until nothing changes.
+    did_change = true
+    while did_change
+        did_change = false
+        for (position, statement) in enumerate(code.code)
+            expression = unassigned_expression(statement)
+            is_result_tainted = false
+            if expression isa Core.SSAValue || expression isa Core.SlotNumber
+                is_result_tainted = is_tainted(expression)
+            elseif position in declared_conversion_positions
+                # Returning the value, or declaring its type, is allowed.
+                is_result_tainted = any(is_tainted, expression.args[2:end])
+            elseif expression isa Expr && expression.head == :call
+                is_result_tainted, problem = unknown_type_call_effect(
+                    code,
+                    expression,
+                    is_tainted,
+                    reader_slots,
+                    source_module,
+                    reader_type,
+                    is_known_return_per_callee,
+                )
+                if problem !== nothing && !haskey(problem_per_position, position)
+                    problem_per_position[position] = problem
+                    did_change = true
+                end
+            elseif expression isa Expr && expression.head == :new && any(is_tainted, expression.args[2:end])
+                # A closure (or a struct) holding the value would use it with its type unknown.
+                if !haskey(problem_per_position, position)
+                    problem_per_position[position] = "Value of unknown type is captured by a closure"
+                    did_change = true
+                end
+            end
+
+            if is_result_tainted
+                if statement isa Expr && statement.head == :(=) && statement.args[1] isa Core.SlotNumber
+                    did_change |= !(statement.args[1].id in tainted_slots)
+                    push!(tainted_slots, statement.args[1].id)
+                else
+                    did_change |= !(position in tainted_values)
+                    push!(tainted_values, position)
+                end
+            end
+        end
+    end
+
+    for (position, problem) in problem_per_position
+        push!(calls, (path, statement_line(code, method, position, method.line), problem))
+    end
+    return nothing
+end
+
+# Whether the result of a call is a value of unknown type, and the problem it is (or `nothing`). Only the first call on
+# such a value is reported, so its result doesn't count as of unknown type.
+function unknown_type_call_effect(
+    code::Core.CodeInfo,
+    expression::Expr,
+    is_tainted::Function,
+    reader_slots::Set{Int},
+    source_module::Module,
+    reader_type::Type,
+    is_known_return_per_callee::IdDict{Any, Bool},
+)::Tuple{Bool, Union{String, Nothing}}
+    # The named tuple of a keyword call's arguments only packs them, so the keyword call itself is checked.
+    constructed = expression.args[1]
+    constructed = constructed isa Core.SSAValue ? code.code[constructed.id] : constructed
+    if is_call_of(constructed, :apply_type) && constructed.args[2] == GlobalRef(Core, :NamedTuple)
+        return (any(is_tainted, expression.args[2:end]), nothing)
+    end
+
+    callee_position = 1
+    if is_call_of(expression, :kwcall)
+        callee_position = 3
+    elseif is_call_of(expression, :_apply_iterate)
+        callee_position = 3
+    end
+    callee = resolved_callee(code, expression.args[callee_position])
+    arguments = expression.args[(callee_position + 1):end]
+    if callee_position == 3 && is_call_of(expression, :kwcall)
+        push!(arguments, expression.args[2])
+    end
+
+    is_source_callee = callee isa Function && is_source_function(callee, source_module)
+    if is_source_callee && !cached_has_known_return(is_known_return_per_callee, callee, reader_type)
+        return (true, nothing)
+    end
+    if callee === Base.getindex && !isempty(arguments) && arguments[1] isa Core.SlotNumber &&
+       arguments[1].id in reader_slots
+        return (true, nothing)
+    end
+
+    if !any(is_tainted, arguments)
+        return (false, nothing)
+    end
+
+    if callee === Core.typeassert
+        return (!is_known_type_value(code, expression.args[3], reader_type), nothing)
+    elseif callee === Core._typeof_captured_variable
+        # The lowering of a closure computes the types of its captured variables. The capture itself is reported.
+        return (false, nothing)
+    elseif is_source_callee
+        return (false, nothing)
+    elseif callee === Core.invokelatest || callee isa Core.Builtin
+        return (true, nothing)
+    else
+        name = callee === nothing ? "?" : String(nameof(callee))
+        return (false, "Call on a value of unknown type: $(name)")
+    end
+end
+
+# Whether a function belongs to the `source_module` (or one of its submodules).
+function is_source_function(callee::Function, source_module::Module)::Bool
+    callee_module = parentmodule(callee)
+    while callee_module !== source_module
+        parent_module = parentmodule(callee_module)
+        if parent_module === callee_module
+            return false
+        end
+        callee_module = parent_module
+    end
+    return true
+end
+
+function cached_has_known_return(
+    is_known_return_per_callee::IdDict{Any, Bool},
+    callee::Function,
+    reader_type::Type,
+)::Bool
+    return get!(is_known_return_per_callee, callee) do
+        return has_known_return(callee, reader_type)
+    end
+end
+
+# Whether every method of the `callee` returns a known type (see `has_known_method_return`), given its declared argument
+# types.
+function has_known_return(callee::Function, reader_type::Type)::Bool
+    for callee_method in methods(callee)
+        # The body of a method with keyword arguments is a separate function. The method itself only passes it the
+        # default values of the keyword arguments, and always throws if one of them is required.
+        body_function = Base.bodyfunction(callee_method)
+        if body_function === nothing
+            is_known = has_known_method_return(callee, callee_method, reader_type)
+        else
+            is_known = all(methods(body_function)) do body_method
+                return has_known_method_return(body_function, body_method, reader_type)
+            end
+        end
+        if !is_known
+            return false
+        end
+    end
+    return true
+end
+
+# Whether a method of a function returns a known type (see `is_known_type` and `is_fixed_by_static_parameters`), given
+# its declared argument types.
+function has_known_method_return(callee::Function, callee_method::Method, reader_type::Type)::Bool
+    signature = Base.unwrap_unionall(callee_method.sig)
+    if !(signature isa DataType)
+        return false
+    end
+    argument_types = Tuple{signature.parameters[2:end]...}
+    return all(return_type -> is_known_type(return_type, reader_type), Base.return_types(callee, argument_types)) ||
+           is_fixed_by_static_parameters(callee_method)
+end
+
+# Whether a method declares a return type which is concrete once the method's static parameters are fixed, e.g.
+# `Vector{T}` for a method `where {T <: Integer}`. Arguments of known types fix them. Inference doesn't give such a type,
+# so this reads it from the lowered code, where each `return` asserts it.
+function is_fixed_by_static_parameters(method::Method)::Bool
+    if method.source === nothing
+        return false
+    end
+    code = Base.uncompressed_ir(method)
+    declared_type = nothing
+    for (position, statement) in enumerate(code.code)
+        if statement isa Core.ReturnNode && isdefined(statement, :val)
+            asserted_type = returned_asserted_type(code, position)
+            if asserted_type === nothing || (declared_type !== nothing && asserted_type != declared_type)
+                return false
+            end
+            declared_type = asserted_type
+        end
+    end
+    declared_statement = lowered_statement(code, declared_type)
+    if !is_call_of(declared_statement, :apply_type)
+        return false
+    end
+    type_constructor = lowered_type(code, declared_statement.args[2])
+    type_body = Base.unwrap_unionall(type_constructor)
+    return type_constructor !== Union &&
+           type_body isa DataType &&
+           !isabstracttype(type_body) &&
+           !(type_body.name in (Base.typename(Tuple), Base.typename(NamedTuple), Base.typename(Type))) &&
+           all(parameter -> is_type_parameter(code, parameter), declared_statement.args[3:end])
+end
+
+# The type that the `return` at a `position` of the lowered code asserts, or `nothing`. A declared return type is
+# lowered to `slot = Core.typeassert(value, type)`, then a read of the slot, then the `return` of that read.
+function returned_asserted_type(code::Core.CodeInfo, position::Integer)::Any
+    returned_value = code.code[position].val
+    if position < 3 || returned_value != Core.SSAValue(position - 1)
+        return nothing
+    end
+    slot = code.code[position - 1]
+    assignment = code.code[position - 2]
+    if slot isa Core.SlotNumber &&
+       assignment isa Expr &&
+       assignment.head == :(=) &&
+       assignment.args[1] == slot &&
+       is_call_of(assignment.args[2], :typeassert)
+        return assignment.args[2].args[3]
+    else
+        return nothing
+    end
+end
+
+# Whether a parameter of a type in the lowered code is a static parameter, a type, a plain value, or a type built from
+# these by `Core.apply_type`. A `Core.TypeVar` (e.g. for `Vector{<:Unsigned}`) is a variable of its own, which the
+# arguments don't fix.
+function is_type_parameter(code::Core.CodeInfo, parameter::Any)::Bool
+    statement = lowered_statement(code, parameter)
+    if statement isa Expr && statement.head == :static_parameter
+        return true
+    elseif is_call_of(statement, :apply_type)
+        return all(argument -> is_type_parameter(code, argument), statement.args[2:end])
+    elseif statement isa Expr || statement isa Core.SlotNumber || statement isa Core.Argument
+        return false
+    else
+        return lowered_type(code, statement) !== nothing
+    end
+end
+
+# The statement that a value of the lowered code refers to, or the value itself if it isn't an `SSAValue`.
+function lowered_statement(code::Core.CodeInfo, value::Any)::Any
+    return value isa Core.SSAValue ? code.code[value.id] : value
+end
+
+# Whether a value of the lowered code is a known type (see `is_known_type`), e.g. the type of a typeassert.
+function is_known_type_value(code::Core.CodeInfo, value::Any, reader_type::Type)::Bool
+    return is_known_type(lowered_type(code, value), reader_type)
+end
+
+# Whether the values of a type are of known type: a concrete type, or a `reader_type`. A `Daf` object is abstract by
+# design, and a barrier would only compile its code again for each concrete type of `Daf`.
+function is_known_type(type::Any, reader_type::Type)::Bool
+    return type isa Type && (isconcretetype(type) || (type !== Union{} && type <: reader_type))
+end
+
+# The type a value of the lowered code refers to, or `nothing` if it isn't known.
+function lowered_type(code::Core.CodeInfo, value::Any)::Any
+    if value isa Core.SSAValue
+        value = code.code[value.id]
+    end
+    if value isa Type
+        return value
+    elseif value isa GlobalRef
+        return isdefined(value.mod, value.name) ? getglobal(value.mod, value.name) : nothing
+    elseif is_call_of(value, :apply_type)
+        parameters = Any[lowered_type(code, argument) for argument in value.args[2:end]]
+        if any(parameter -> parameter === nothing, parameters)
+            return nothing
+        end
+        try
+            return Core.apply_type(parameters...)
+        catch
+            return nothing
+        end
+    else
+        return value
+    end
+end
+
 # Known cases for the self-test. Each boxed variable is marked on the line of its first assignment, which is never the
 # first statement of its scope (where the box is created), except for a variable which is only assigned in a closure.
 module FlossFixtures
@@ -613,6 +954,151 @@ function uses_global_rng(value::Int)::Float64
     return random_scale(value; rng = global_rng)
 end
 
+# A stand-in for DataAxesFormats: a getter whose declared return type isn't concrete, one whose is, the same two with a
+# required keyword argument, one which returns a reader, a writer, and a query (indexing a reader). Five more functions
+# declare a return type with a free variable: a static parameter of the method (with and without a keyword argument, and
+# in an abstract type), `<:`, and the return type's own `where`.
+module FakeDaf
+
+abstract type Reader end
+
+struct Chain <: Reader end
+
+function chain(::Reader)::Reader
+    return Chain()
+end
+
+function get_data(::Reader, name::AbstractString)::Union{Nothing, AbstractVector}
+    return name == "x" ? [1, 2] : nothing
+end
+
+function data_length(::Reader)::Int
+    return 2
+end
+
+function get_named_data(::Reader; name::AbstractString)::Union{Nothing, AbstractVector}
+    return name == "x" ? [1, 2] : nothing
+end
+
+function named_data_length(::Reader; name::AbstractString)::Int
+    return length(name)
+end
+
+function store!(::Reader, ::Any; overwrite::Bool = false)::Nothing
+    return nothing
+end
+
+function Base.getindex(::Reader, ::AbstractString)::Union{Nothing, AbstractVector}
+    return [1, 2]
+end
+
+function typed_data(values::AbstractVector{T})::Vector{T} where {T <: Integer}
+    return collect(values)
+end
+
+function typed_named_data(values::AbstractVector{T}; name::AbstractString)::Vector{T} where {T <: Integer}
+    return name == "x" ? collect(values) : T[]
+end
+
+function abstract_typed_data(values::AbstractVector{T})::AbstractVector{T} where {T <: Integer}
+    return Base.inferencebarrier(values)
+end
+
+function unsigned_data(::Reader)::Vector{<:Unsigned}
+    return Base.inferencebarrier(UInt8[1, 2])
+end
+
+function shadowed_data(::AbstractVector{T})::(Vector{T} where {T <: Integer}) where {T <: Integer}
+    return Base.inferencebarrier(UInt8[1, 2])
+end
+
+end  # module
+
+function calls_on_data(data::FakeDaf.Reader)::Int
+    values = FakeDaf.get_data(data, "x")
+    return length(values)  # UNKNOWN length
+end
+
+function calls_on_query(data::FakeDaf.Reader)::Int
+    return sum(data["x"])  # UNKNOWN sum
+end
+
+function calls_through_variable(data::FakeDaf.Reader)::Int
+    values = FakeDaf.get_data(data, "x")
+    copied_values = values
+    return length(copied_values)  # UNKNOWN length
+end
+
+function captures_data(data::FakeDaf.Reader)::Vector{Int}
+    values = FakeDaf.get_data(data, "x")
+    return map(index -> values[index], 1:2)  # UNKNOWN closure
+end
+
+function passes_data_on(data::FakeDaf.Reader)::Nothing
+    values = FakeDaf.get_data(data, "x")
+    FakeDaf.store!(data, values; overwrite = true)
+    return nothing
+end
+
+function passes_data_to_barrier(data::FakeDaf.Reader)::Any
+    values = FakeDaf.get_data(data, "x")
+    return Core.invokelatest(length, values)
+end
+
+function asserts_data_type(data::FakeDaf.Reader)::Int
+    values = FakeDaf.get_data(data, "x")::Vector{Int}
+    return length(values)
+end
+
+function calls_on_concrete_result(data::FakeDaf.Reader)::Int
+    n_values = FakeDaf.data_length(data)
+    return n_values + 1
+end
+
+function calls_on_keyword_data(data::FakeDaf.Reader)::Int
+    values = FakeDaf.get_named_data(data; name = "x")
+    return length(values)  # UNKNOWN length
+end
+
+function calls_on_concrete_keyword_result(data::FakeDaf.Reader)::Int
+    n_values = FakeDaf.named_data_length(data; name = "x")
+    return n_values + 1
+end
+
+function reader_count(::FakeDaf.Reader)::Int
+    return 1
+end
+
+function calls_on_reader_result(data::FakeDaf.Reader)::Int
+    chained_data = FakeDaf.chain(data)
+    return reader_count(chained_data)
+end
+
+function calls_on_typed_result()::Int
+    values = FakeDaf.typed_data([1, 2])
+    return length(values)
+end
+
+function calls_on_typed_keyword_result()::Int
+    values = FakeDaf.typed_named_data([1, 2]; name = "x")
+    return length(values)
+end
+
+function calls_on_abstract_typed_data()::Int
+    values = FakeDaf.abstract_typed_data([1, 2])
+    return length(values)  # UNKNOWN length
+end
+
+function calls_on_unsigned_data(data::FakeDaf.Reader)::Int
+    values = FakeDaf.unsigned_data(data)
+    return length(values)  # UNKNOWN length
+end
+
+function calls_on_shadowed_data()::Int
+    values = FakeDaf.shadowed_data([1, 2])
+    return length(values)  # UNKNOWN length
+end
+
 end  # module
 
 # Verify the rules find exactly the known cases. The boxed variables are found through Julia internals, which a new
@@ -647,6 +1133,25 @@ function self_test()::Nothing
     ]
     if found_random != expected_random || length(expected_random) != 7
         error("floss self-test failed: global random generator uses: $(found_random) expected: $(expected_random)")
+    end
+
+    expected_unknown = Tuple{Int, String}[]
+    for (line_number, line_text) in enumerate(readlines(path))
+        unknown_match = match(r"# UNKNOWN (\w+)$", line_text)
+        if unknown_match !== nothing
+            push!(expected_unknown, (line_number, unknown_match.captures[1]))
+        end
+    end
+    found_unknown = Tuple{Int, String}[
+        (line_number, String(last(split(problem)))) for (_, line_number, problem) in unknown_type_calls(
+            Set{Module}([FlossFixtures]),
+            Set{String}([path]),
+            FlossFixtures.FakeDaf,
+            FlossFixtures.FakeDaf.Reader,
+        )
+    ]
+    if found_unknown != expected_unknown || length(expected_unknown) != 8
+        error("floss self-test failed: calls on values of unknown type: $(found_unknown) expected: $(expected_unknown)")
     end
 
     found_untyped = mktemp() do module_path, io
@@ -754,6 +1259,16 @@ function self_test()::Nothing
     return nothing
 end
 
+# The module of a loaded package, or `nothing` if it isn't loaded.
+function loaded_package_module(name::AbstractString)::Union{Module, Nothing}
+    for (package_id, loaded_module) in Base.loaded_modules
+        if package_id.name == name
+            return loaded_module
+        end
+    end
+    return nothing
+end
+
 # The modules of the package: its own and all its submodules.
 function package_modules(root_module::Module)::Set{Module}
     modules = Set{Module}([root_module])
@@ -815,6 +1330,15 @@ function floss(root_module::Module)::Nothing
     end
     for (path, line_number, problem) in global_random_generator_uses(modules, source_paths)
         push!(problems_per_path[path], (line_number, problem))
+    end
+    # The values a package gets from DataAxesFormats, whose types aren't known, go to barriers (`JULIA_RULES.md` item
+    # 21). DataAxesFormats' own code isn't checked for them, since it is the source of these values.
+    data_axes_formats = loaded_package_module("DataAxesFormats")
+    if data_axes_formats !== nothing && PACKAGE_NAME != "DataAxesFormats"
+        for (path, line_number, problem) in
+            unknown_type_calls(modules, source_paths, data_axes_formats, data_axes_formats.DafReader)
+            push!(problems_per_path[path], (line_number, problem))
+        end
     end
 
     errors = 0
