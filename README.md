@@ -47,6 +47,12 @@ preset, without the style rules `bare_using` and `string_concat_style`. A `# NOL
 findings, and an unused `# NOLINT` is an error. An editor's language server looks for a `JuliaLint.toml` from the source
 file upward instead, so it shows the default rules.
 
+`make ascii` lists each line with a non-ASCII character in the `.jl` and `.md` files of `src`, `test` and `docs/src`.
+For each character, it prints its code point and where it is: in `code`, a `string`, a `comment`, a `docstring`, or
+`markdown`. In a string, the character is replaced by an escape (e.g. `\u2014`), which keeps what the code does.
+In code, it is an operator or a name, which is replaced by its ASCII form (e.g. `isapprox`). Elsewhere it is prose,
+and is rewritten in ASCII. It isn't a stage of `make ci`.
+
 `make test` runs the tests in `TEST_RUNNERS` processes, each with `TEST_THREADS` threads (4 by default). By default,
 `TEST_RUNNERS` is the number of CPUs the caller may use, divided by `TEST_THREADS`. The caller chooses the CPUs, e.g.
 `taskset -c 0-31,64-95 make -j ci` runs 16 processes on 64 CPUs. `TEST_RUNNERS=1` runs the tests in one process.

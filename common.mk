@@ -35,6 +35,11 @@ unindexed_files:
 check_tools:
 	@deps/check_tools.sh
 
+# Use `make ascii` to list each line of the sources which has a non-ASCII character. It isn't a stage of `ci`.
+.PHONY: ascii
+ascii:
+	@deps/ascii.sh
+
 # Use `make fetch_tools TOOLS=../JuliaPackageTools` to fetch from a local clone instead of GitHub.
 .PHONY: fetch_tools
 fetch_tools:
