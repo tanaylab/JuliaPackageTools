@@ -66,6 +66,11 @@ traces in `<dir>` instead, for serial runs too. `deps/test.sh <prefix>...` runs 
 `deps/test.sh -c .nested_tests/<run>` continues a failed run on the same machine, and runs only the tests which didn't
 pass in it. After either, the next build runs all the tests again.
 
+Some code paths run only with one thread. A package's `Makefile` may list the prefixes of the tests which cover them,
+e.g. `export ONE_THREAD_TESTS ?= parallel_loops logger`. Once a full run of the tests passes, `make test` runs these
+tests again, in one process with one thread. Their coverage counts with that of the full run. `deps/test.sh` with
+arguments doesn't run them.
+
 Each tool is pinned to an exact version in the `[compat]` of its environment, so every package, worktree and clone is
 checked by the same tools. A dependency of a tool environment which a package also depends on is not pinned, and
 follows the packages. `julia pin_tools.jl ~/data/src`, run here, moves the pins to the latest versions which resolve
