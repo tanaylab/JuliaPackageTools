@@ -3,16 +3,18 @@ set -e -o pipefail
 # Fetch the committed tools of this repository into every package in the given directory which uses them (see
 # `tools_users.sh`), using `fetch_tools.sh`. Then move the manifest of each package to the pinned versions of the tools.
 # Run from the root of this repository: `./fetch_all.sh ~/data/src`.
-TOOLS=`pwd`
-PACKAGES=`./tools_users.sh $1`
-for PACKAGE in $PACKAGES
+TOOLS=$(pwd)
+PACKAGE_LINES=$(./tools_users.sh "$1")
+mapfile -t PACKAGES <<< "$PACKAGE_LINES"
+for PACKAGE in "${PACKAGES[@]}"
 do
     echo "Fetching into: $PACKAGE"
-    (cd $PACKAGE && $TOOLS/fetch_tools.sh $TOOLS)
+    (cd "$PACKAGE" && "$TOOLS/fetch_tools.sh" "$TOOLS")
 done
 
 # Packages in one workspace share its manifest, so it is updated once, from the tool environments of one of them. A
 # targeted update only moves the dependencies of the environment it runs in.
+# shellcheck disable=SC2016
 julia -e '
 using Pkg
 using TOML
@@ -35,4 +37,4 @@ for package_path in ARGS
         end
     end
 end
-' $PACKAGES
+' "${PACKAGES[@]}"

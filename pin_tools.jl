@@ -10,9 +10,10 @@ source_directory = ARGS[1]
 environment_names = ["aqua_env", "coverage_env", "document_env", "format_env", "jet_env", "lint_env"]
 package_paths = readlines(`$(joinpath(@__DIR__, "tools_users.sh")) $(source_directory)`)
 package_names = Set{String}(TOML.parsefile(joinpath(path, "Project.toml"))["name"] for path in package_paths)
-package_dependency_names = Set{String}(
-    name for path in package_paths for name in keys(get(TOML.parsefile(joinpath(path, "Project.toml")), "deps", Dict()))
-)
+package_dependency_names = Set{String}()
+for path in package_paths
+    union!(package_dependency_names, keys(get(TOML.parsefile(joinpath(path, "Project.toml")), "deps", Dict())))
+end
 
 uuid_per_name = Dict{String, String}()
 version_spec_per_name = Dict{String, Pkg.Versions.VersionSpec}()

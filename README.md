@@ -3,8 +3,8 @@
 The development and CI scripts shared by the Tanay lab Julia packages.
 
 Each package keeps a committed copy of these files in its `deps/` directory, so a plain `git clone` of the package
-just works. The root of this repository mirrors that `deps/` directory. Only this `README.md`, `pin_tools.jl`,
-`fetch_all.sh` and `tools_users.sh` are not copied.
+just works. The root of this repository mirrors that `deps/` directory. Only this `README.md`, the `Makefile`, the
+`.gitignore`, `pin_tools.jl`, `fetch_all.sh` and `tools_users.sh` are not copied.
 
 A package's `Makefile` includes `deps/common.mk`, then adds any rules of its own. The package name and the
 documentation version are read from the package's `Project.toml`. `make -j ci` runs the independent stages in
@@ -47,11 +47,13 @@ preset, without the style rules `bare_using` and `string_concat_style`. A `# NOL
 findings, and an unused `# NOLINT` is an error. An editor's language server looks for a `JuliaLint.toml` from the source
 file upward instead, so it shows the default rules.
 
-`make ascii` lists each line with a non-ASCII character in the `.jl` and `.md` files of `src`, `test` and `docs/src`.
-For each character, it prints its code point and where it is: in `code`, a `string`, a `comment`, a `docstring`, or
-`markdown`. In a string, the character is replaced by an escape (e.g. `\u2014`), which keeps what the code does.
-In code, it is an operator or a name, which is replaced by its ASCII form (e.g. `isapprox`). Elsewhere it is prose,
-and is rewritten in ASCII. It isn't a stage of `make ci`.
+`make ascii` lists each line with a non-ASCII character. It checks the tracked text files of `src`, `test` and
+`docs/src`, in any language, and the top-level `.md` files. A generated file is exempt when the package's
+`.gitattributes` marks it `linguist-generated` (e.g. `test/expected/** linguist-generated`). For each character, it
+prints its code point and where it is. In a `.jl` file, that is `code`, a `string`, a `comment` or a `docstring`. In a
+`.md` file, it is `markdown`, and in any other file, `text`. In a string, the character is replaced by an escape (e.g.
+`\u2014`), which keeps what the code does. In code, it is an operator or a name, which is replaced by its ASCII form
+(e.g. `isapprox`). Elsewhere it is prose, and is rewritten in ASCII. It is a stage of `make ci`.
 
 `make test` runs the tests in `TEST_RUNNERS` processes, each with `TEST_THREADS` threads (4 by default). By default,
 `TEST_RUNNERS` is the number of CPUs the caller may use, divided by `TEST_THREADS`. The caller chooses the CPUs, e.g.
@@ -89,3 +91,10 @@ remove it anyway. It deletes only the cache files of the `julia` it runs with.
 match these hashes. To try a change, edit it in one package's `deps/` and run `make ci` there: every check runs, and
 only the last step fails. Then push the change here and run `make fetch_tools` in each package.
 `make fetch_tools TOOLS=../JuliaPackageTools` fetches from a local clone instead of GitHub.
+
+`make -k -j ci`, run here, checks the files of this repository, and runs before each commit of it. It formats the Julia
+files with JuliaFormatter and `reflow.py`, and the Python files with isort and black. Then it checks that every file is
+ASCII, that the Julia files fit the line width, the Python files with flake8, mypy and pylint, and the shell scripts
+with shellcheck. The Python checks follow `~/data/src/PYTHON_RULES.md`. The checkers come from the `py3.11` conda
+environment, and `PYTHON_TOOLS=<dir>` takes them from another directory. A package's `make format` skips `deps/`, so
+the tools are formatted only here.
