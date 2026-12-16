@@ -42,6 +42,11 @@ The other packages of the lab which a package uses are given in its `[sources]` 
 `TanayLabUtilities = {path = "../TanayLabUtilities.jl"}`). These are used only when the package's own environment is
 active, so a normal installation from a registry is not affected.
 
+A package keeps the files it copies from another project in a top-level `vendored/` directory, and includes them
+from `src`. Its `.gitattributes` marks them `linguist-generated` (`vendored/** linguist-generated`), so `make ascii`
+skips them. The check of untested lines skips them too, and the module graph of the documentation leaves out the
+modules they define. Floss counts their `using` and `import` statements when it looks for unused dependencies.
+
 `make lint` checks the package's sources with JuliaWorkspaces, under the rules in `deps/JuliaLint.toml`: the `strict`
 preset, without the style rules `bare_using` and `string_concat_style`. A `# NOLINT` comment on a line skips its
 findings, and an unused `# NOLINT` is an error. An editor's language server looks for a `JuliaLint.toml` from the source
