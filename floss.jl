@@ -1201,12 +1201,12 @@ end
 
 # The arguments of the methods of the `modules` defined in the `paths` which break the `@nospecialize` rules of
 # `JULIA_RULES.md` item 20, as `(path, line_number, problem)`. An argument whose declared type has a type that
-# `is_unspecialized_type` marks (a member of a `Union` or a type parameter too) is `@nospecialize`, unless the declared
-# type is concrete or a single type (see `is_single_type`), or the method is a plain constructor (see
-# `is_plain_constructor`). A method with a `@nospecialize`
-# argument is `@nospecializeinfer`. The method which passes the keyword arguments of a call isn't checked, since it
-# never has `@nospecializeinfer`. Neither are the methods of `is_unspecialized_type`, which mark the types. Not seen: an
-# untyped argument, or one declared `Any`.
+# `is_unspecialized_type` marks (a member of a `Union` or a type parameter too) is `@nospecialize`. Exempt are a
+# concrete declared type, a `Type{...}` argument which `is_exempt_type_argument` accepts, and the arguments of a plain
+# constructor (see `is_plain_constructor`). A method with a `@nospecialize` argument is `@nospecializeinfer`. The method
+# which passes the keyword arguments of a call isn't checked, since it never has `@nospecializeinfer`. Neither are the
+# methods of `is_unspecialized_type`, which mark the types. Not seen: an untyped argument, one declared `Any`, and a
+# keyword argument declared `Type{...}`.
 function specialized_arguments(
     modules::Set{Module},
     paths::Set{String},
@@ -1225,7 +1225,7 @@ function specialized_arguments(
                 if is_checked &&
                    is_specialized &&
                    !isconcretetype(parameter) &&
-                   !is_single_type(parameter) &&
+                   !is_exempt_type_argument(method, parameter) &&
                    has_matching_type(is_unspecialized_type, parameter)
                     # Julia names an unnamed argument `#unused#`, or (in generated methods) an empty name.
                     argument_name = argument_names[position]
@@ -1244,12 +1244,15 @@ function specialized_arguments(
     return sort!(collect(found))
 end
 
-# Whether a declared type is `Type{X}` for a given `X`, whose only value is `X` itself. The keyword constructor of
-# `@kwdef` takes such an argument.
-function is_single_type(parameter::Any)::Bool
-    return parameter isa DataType &&
-           Base.typename(parameter) === Base.typename(Type) &&
-           !Base.has_free_typevars(parameter)
+# Whether an argument declared `Type{...}` needn't be `@nospecialize`. `Type{X}` for a given `X` has a single value,
+# `X` itself. A keyword body (whose name starts with `#`) gets the type its keyword constructor builds as an argument,
+# as the body of `Graph{D, C}(; ...)` of a parametric `@kwdef` struct does. That constructor can't make it
+# `@nospecialize`.
+function is_exempt_type_argument(method::Method, parameter::Any)::Bool
+    if !(parameter isa DataType && Base.typename(parameter) === Base.typename(Type))
+        return false
+    end
+    return !Base.has_free_typevars(parameter) || startswith(String(method.name), "#")
 end
 
 # The functions which a plain constructor calls.
@@ -2079,6 +2082,11 @@ end
 # single value. `Type{<:Handle}` has many.
 Base.@kwdef struct HandleSettings <: Handle
     scale::Int = 1
+end
+
+# The keyword constructor `HandleBox{H}(; handle)` of a parametric `@kwdef` passes its own type to its body.
+Base.@kwdef struct HandleBox{H <: Handle} <: Handle
+    handle::H
 end
 
 function handle_type_name(type::Type{<:Handle})::String  # UNSPECIALIZED type
