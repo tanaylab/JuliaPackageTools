@@ -1258,6 +1258,120 @@ function is_plain_constructor(method::Method)::Bool
     end
 end
 
+# The calls in the methods of the `modules` defined in the `paths` which pass a `@nospecialize` argument on as is, to a
+# method defined in the `paths` which specializes on it (`JULIA_RULES.md` item 20). That method is compiled again for
+# each type of the argument. A function barrier does this on purpose, and its call gets a `NOFLOSS` with its reason. A
+# callee's method counts if it takes as many arguments as the call passes, and its parameter there takes every type of
+# the argument, and isn't `@nospecialize`. Plain constructors (see `is_plain_constructor`) don't count. Not seen: an
+# argument passed as a keyword, splatted, broadcast, captured by a closure, or copied to a local variable.
+function specialized_passed_arguments(modules::Set{Module}, paths::Set{String})::Vector{Tuple{String, Int, String}}
+    found = Set{Tuple{String, Int, String}}()
+    package_methods_per_callee = IdDict{Any, Vector{Method}}()
+    foreach_package_method(modules, paths) do method, path
+        if method.nospecialize != 0 && !startswith(String(method.name), "@")
+            collect_specialized_passed_arguments!(found, package_methods_per_callee, method, path, paths)
+        end
+        return nothing
+    end
+    return sort!(collect(found))
+end
+
+function collect_specialized_passed_arguments!(
+    found::Set{Tuple{String, Int, String}},
+    package_methods_per_callee::IdDict{Any, Vector{Method}},
+    method::Method,
+    path::String,
+    paths::Set{String},
+)::Nothing
+    signature = Base.unwrap_unionall(method.sig)
+    if !(signature isa DataType)
+        return nothing
+    end
+    argument_names = Base.method_argnames(method)
+    code = Base.uncompressed_ir(method)
+    for (position, statement) in enumerate(code.code)
+        statement = unassigned_expression(statement)
+        if !(statement isa Expr && statement.head == :call) ||
+           is_call_of(statement, :_apply_iterate) ||
+           resolved_callee(code, statement.args[1]) === Base.broadcasted
+            continue
+        end
+        callee_position, _, _ = call_parts(code, statement)
+        callee = resolved_callee(code, statement.args[callee_position])
+        if !is_checked_callee(callee)
+            continue
+        end
+        arguments = statement.args[(callee_position + 1):end]
+        parameters_count = length(arguments) + 1
+        for (argument_index, argument) in enumerate(arguments)
+            # An argument's slot is its position in the signature, where the function is at 1.
+            if !(argument isa Core.SlotNumber) ||
+               !(2 <= argument.id <= method.nargs) ||
+               (method.isva && argument.id == method.nargs) ||
+               method.nospecialize & (1 << (argument.id - 2)) == 0
+                continue
+            end
+            argument_type = parameter_type(method.sig, signature.parameters[argument.id])
+            if isconcretetype(argument_type)
+                continue
+            end
+            package_methods = get!(package_methods_per_callee, callee) do
+                return package_methods_of(callee, paths)
+            end
+            is_specialized = any(package_methods) do callee_method
+                return is_specializing_parameter(callee_method, argument_index + 1, parameters_count, argument_type)
+            end
+            if is_specialized
+                line_number = statement_line(code, method, position, method.line)
+                problem = "@nospecialize argument is specialized by $(nameof(callee)): $(argument_names[argument.id])"
+                push!(found, (path, line_number, problem))
+            end
+        end
+    end
+    return nothing
+end
+
+# The type of a parameter of a method's `signature`: the upper bound of a type variable, or the parameter with the
+# signature's type variables bound.
+function parameter_type(signature::Type, parameter::Any)::Any
+    if parameter isa TypeVar
+        return parameter.ub
+    elseif Base.has_free_typevars(parameter)
+        return Base.rewrap_unionall(parameter, signature)
+    else
+        return parameter
+    end
+end
+
+# The methods of a callee which are defined in the `paths`, except for plain constructors.
+function package_methods_of(callee::Union{Function, Type}, paths::Set{String})::Vector{Method}
+    return Method[
+        callee_method for callee_method in methods(callee) if isfile(String(callee_method.file)) &&
+            realpath(String(callee_method.file)) in paths &&
+            !is_plain_constructor(callee_method)
+    ]
+end
+
+# Whether a method takes `parameters_count` parameters (the function included), and the one at `position` takes every
+# type of the `argument_type`, and specializes on it. A parameter which takes only some of these types is the method
+# for them, as each format's method of an interface function is.
+function is_specializing_parameter(
+    callee_method::Method,
+    position::Integer,
+    parameters_count::Integer,
+    argument_type::Any,
+)::Bool
+    signature = Base.unwrap_unionall(callee_method.sig)
+    if !(signature isa DataType) || length(signature.parameters) != parameters_count
+        return false
+    end
+    parameter = signature.parameters[position]
+    if Base.isvarargtype(parameter) || callee_method.nospecialize & (1 << (position - 2)) != 0
+        return false
+    end
+    return argument_type <: parameter_type(callee_method.sig, parameter)
+end
+
 # The type piracy of the methods of the `modules` defined in the `paths`, as `(path, line_number, problem)`
 # (`JULIA_RULES.md` item 24). A method is piracy when no type in its signature, the function's included, belongs to the
 # `modules`. Such a method is defined inside a top-level `if`, after a comment which names a package that the condition
@@ -1907,9 +2021,32 @@ function optional_handle(handle::Handle, scale::Int = 1)::Int  # UNSPECIALIZED h
     return scale
 end
 
-# An argument which is only passed on, whose type isn't marked.
+# An argument which is only passed on, whose type isn't marked. A method which takes only some of its types, as
+# `handles_count` does, is the method for these types, and isn't reported.
 Base.@nospecializeinfer function passed_on(@nospecialize(values::AbstractVector))::Int
-    return handles_count(values)
+    handles_count(values)
+    first_value(values)  # PASSED values
+    return values_count(values)  # PASSED values
+end
+
+function first_value(values::AbstractVector{T})::T where {T}
+    return values[1]
+end
+
+function values_count(values::AbstractVector)::Int
+    return length(values)
+end
+
+# A `@nospecialize` argument passed on as is to a method which specializes on it. A method which doesn't specialize on
+# it, a plain constructor, a function of another package, and a value computed from the argument aren't reported.
+Base.@nospecializeinfer function passes_handle(@nospecialize(handle::Handle), count::Int)::Int
+    specialized_handle(handle)  # PASSED handle
+    keyword_handle(handle; scale = count)  # PASSED handle
+    unspecialized_handle(handle)
+    HandleHolder(handle)
+    identity(handle)
+    specialized_handle(identity(handle))
+    return count
 end
 
 # A concrete type with a marked parameter has a single type to compile for.
@@ -2079,6 +2216,21 @@ function self_test()::Nothing
     ]
     if found_specialized != expected_specialized || length(expected_specialized) != 8
         error("floss self-test failed: specialized arguments: $(found_specialized) expected: $(expected_specialized)")
+    end
+
+    expected_passed = Tuple{Int, String}[]
+    for (line_number, line_text) in enumerate(readlines(path))
+        passed_match = match(r"# PASSED (\S+)$", line_text)
+        if passed_match !== nothing
+            push!(expected_passed, (line_number, passed_match.captures[1]))
+        end
+    end
+    found_passed = Tuple{Int, String}[
+        (line_number, String(last(split(problem)))) for
+        (_, line_number, problem) in specialized_passed_arguments(Set{Module}([FlossFixtures]), Set{String}([path]))
+    ]
+    if found_passed != expected_passed || length(expected_passed) != 4
+        error("floss self-test failed: passed-on arguments: $(found_passed) expected: $(expected_passed)")
     end
 
     found_untyped = mktemp() do module_path, io
@@ -2426,6 +2578,10 @@ function floss(root_module::Module)::Nothing
         Returns(false)
     end
     for (path, line_number, problem) in specialized_arguments(modules, source_paths, is_unspecialized_type)
+        push!(problems_per_path[path], (line_number, problem))
+    end
+    # A `@nospecialize` argument stays unspecialized in the package's methods it's passed to (`JULIA_RULES.md` item 20).
+    for (path, line_number, problem) in specialized_passed_arguments(modules, source_paths)
         push!(problems_per_path[path], (line_number, problem))
     end
     # The precompile workload calls the lab packages' functions through `Core.invokelatest` (`WORKLOAD_RULES.md`).
