@@ -2501,7 +2501,7 @@ end
 function floss(root_module::Module)::Nothing
     relative_path_per_path = Dict{String, String}()
     problems_per_path = Dict{String, Vector{Tuple{Int, String}}}()
-    for directory in ("src", "test")
+    for directory in filter(isdir, ["src", "test"])
         for file_name in readdir(directory)
             if endswith(file_name, ".jl")
                 path = realpath("$(directory)/$(file_name)")
@@ -2534,11 +2534,14 @@ function floss(root_module::Module)::Nothing
     end
 
     # The tests needn't load the package itself, since `Pkg.test` does. The files in `vendored` are copied from another
-    # project. The package loads them, so their dependencies are the package's.
-    for (project_path, directories, exempt) in (
-        ("Project.toml", filter(isdir, ["src", "vendored"]), Set{String}()),
-        ("test/Project.toml", ["test"], Set{String}([PACKAGE_NAME])),
-    )
+    # project. The package loads them, so their dependencies are the package's. A package without tests, such as the
+    # Julia package inside a Python package, has no test project.
+    projects =
+        Tuple{String, Vector{String}, Set{String}}[("Project.toml", filter(isdir, ["src", "vendored"]), Set{String}())]
+    if isfile("test/Project.toml")
+        push!(projects, ("test/Project.toml", ["test"], Set{String}([PACKAGE_NAME])))
+    end
+    for (project_path, directories, exempt) in projects
         path = realpath(project_path)
         relative_path_per_path[path] = project_path
         problems_per_path[path] = unused_dependencies(project_path, directories, exempt)
