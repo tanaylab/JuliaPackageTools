@@ -1202,7 +1202,8 @@ end
 # The arguments of the methods of the `modules` defined in the `paths` which break the `@nospecialize` rules of
 # `JULIA_RULES.md` item 20, as `(path, line_number, problem)`. An argument whose declared type has a type that
 # `is_unspecialized_type` marks (a member of a `Union` or a type parameter too) is `@nospecialize`, unless the declared
-# type is concrete, or the method is a plain constructor (see `is_plain_constructor`). A method with a `@nospecialize`
+# type is concrete or a single type (see `is_single_type`), or the method is a plain constructor (see
+# `is_plain_constructor`). A method with a `@nospecialize`
 # argument is `@nospecializeinfer`. The method which passes the keyword arguments of a call isn't checked, since it
 # never has `@nospecializeinfer`. Neither are the methods of `is_unspecialized_type`, which mark the types. Not seen: an
 # untyped argument, or one declared `Any`.
@@ -1224,9 +1225,11 @@ function specialized_arguments(
                 if is_checked &&
                    is_specialized &&
                    !isconcretetype(parameter) &&
+                   !is_single_type(parameter) &&
                    has_matching_type(is_unspecialized_type, parameter)
-                    # Julia names an unnamed argument `#unused#`.
-                    name = argument_names[position] == Symbol("#unused#") ? "(unnamed)" : argument_names[position]
+                    # Julia names an unnamed argument `#unused#`, or (in generated methods) an empty name.
+                    argument_name = argument_names[position]
+                    name = argument_name in (Symbol("#unused#"), Symbol("")) ? "(unnamed)" : String(argument_name)
                     problem = "Specialized argument of an unspecialized type: $(name)"
                     push!(found, (path, Int(method.line), problem))
                 end
@@ -1239,6 +1242,14 @@ function specialized_arguments(
         return nothing
     end
     return sort!(collect(found))
+end
+
+# Whether a declared type is `Type{X}` for a given `X`, whose only value is `X` itself. The keyword constructor of
+# `@kwdef` takes such an argument.
+function is_single_type(parameter::Any)::Bool
+    return parameter isa DataType &&
+           Base.typename(parameter) === Base.typename(Type) &&
+           !Base.has_free_typevars(parameter)
 end
 
 # The functions which a plain constructor calls.
@@ -2064,6 +2075,16 @@ Base.@nospecializeinfer function bare_handle(::Handle)::Int
     return 1
 end
 
+# The keyword constructor of `@kwdef` takes the marked type itself as an unnamed `::Type{HandleSettings}`, which has a
+# single value. `Type{<:Handle}` has many.
+Base.@kwdef struct HandleSettings <: Handle
+    scale::Int = 1
+end
+
+function handle_type_name(type::Type{<:Handle})::String  # UNSPECIALIZED type
+    return string(type)
+end
+
 # The default constructors aren't reported. A constructor which does more than `new` is.
 struct HandleHolder
     handle::Handle
@@ -2214,7 +2235,7 @@ function self_test()::Nothing
             FlossFixtures.FakeTanayLabUtilities.is_unspecialized_type,
         )
     ]
-    if found_specialized != expected_specialized || length(expected_specialized) != 8
+    if found_specialized != expected_specialized || length(expected_specialized) != 9
         error("floss self-test failed: specialized arguments: $(found_specialized) expected: $(expected_specialized)")
     end
 
