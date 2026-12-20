@@ -1203,10 +1203,11 @@ end
 # `JULIA_RULES.md` item 20, as `(path, line_number, problem)`. An argument whose declared type has a type that
 # `is_unspecialized_type` marks (a member of a `Union` or a type parameter too) is `@nospecialize`. Exempt are a
 # concrete declared type, a `Type{...}` argument which `is_exempt_type_argument` accepts, and the arguments of a plain
-# constructor (see `is_plain_constructor`). A method with a `@nospecialize` argument is `@nospecializeinfer`. The method
-# which passes the keyword arguments of a call isn't checked, since it never has `@nospecializeinfer`. Neither are the
-# methods of `is_unspecialized_type`, which mark the types. Not seen: an untyped argument, one declared `Any`, and a
-# keyword argument declared `Type{...}`.
+# constructor (see `is_plain_constructor`). Julia specializes on a type variable of the method, so a `@nospecialize`
+# argument whose declared type uses one is reported. A method with a `@nospecialize` argument is `@nospecializeinfer`.
+# The method which passes the keyword arguments of a call isn't checked, since it never has `@nospecializeinfer`.
+# Neither are the methods of `is_unspecialized_type`, which mark the types. Not seen: an untyped argument, one declared
+# `Any`, and a keyword argument declared `Type{...}`.
 function specialized_arguments(
     modules::Set{Module},
     paths::Set{String},
@@ -1222,15 +1223,18 @@ function specialized_arguments(
             for position in 2:length(signature.parameters)
                 parameter = signature.parameters[position]
                 is_specialized = method.nospecialize & (1 << (position - 2)) == 0
+                # Julia names an unnamed argument `#unused#`, or (in generated methods) an empty name.
+                argument_name = argument_names[position]
+                name = argument_name in (Symbol("#unused#"), Symbol("")) ? "(unnamed)" : String(argument_name)
                 if is_checked &&
                    is_specialized &&
                    !isconcretetype(parameter) &&
                    !is_exempt_type_argument(method, parameter) &&
                    has_matching_type(is_unspecialized_type, parameter)
-                    # Julia names an unnamed argument `#unused#`, or (in generated methods) an empty name.
-                    argument_name = argument_names[position]
-                    name = argument_name in (Symbol("#unused#"), Symbol("")) ? "(unnamed)" : String(argument_name)
                     problem = "Specialized argument of an unspecialized type: $(name)"
+                    push!(found, (path, Int(method.line), problem))
+                elseif !is_specialized && Base.has_free_typevars(parameter)
+                    problem = "@nospecialize of an argument typed by a method's type variable does nothing: $(name)"
                     push!(found, (path, Int(method.line), problem))
                 end
             end
@@ -2093,6 +2097,16 @@ function handle_type_name(type::Type{<:Handle})::String  # UNSPECIALIZED type
     return string(type)
 end
 
+# Julia specializes on a type variable of the method, even for a `@nospecialize` argument. A bound inside the declared
+# type isn't such a variable.
+Base.@nospecializeinfer function first_entry(@nospecialize(row::Vector{T}))::T where {T}  # UNSPECIALIZED row
+    return row[1]
+end
+
+Base.@nospecializeinfer function first_integer_entry(@nospecialize(row::Vector{<:Integer}))::Integer
+    return row[1]
+end
+
 # The default constructors aren't reported. A constructor which does more than `new` is.
 struct HandleHolder
     handle::Handle
@@ -2243,7 +2257,7 @@ function self_test()::Nothing
             FlossFixtures.FakeTanayLabUtilities.is_unspecialized_type,
         )
     ]
-    if found_specialized != expected_specialized || length(expected_specialized) != 9
+    if found_specialized != expected_specialized || length(expected_specialized) != 10
         error("floss self-test failed: specialized arguments: $(found_specialized) expected: $(expected_specialized)")
     end
 
