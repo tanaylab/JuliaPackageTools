@@ -2,7 +2,7 @@
 # files, then checks them. `fetch_tools.sh` doesn't copy this file into the packages.
 
 # The Python checkers follow `PYTHON_RULES.md`. They and shellcheck come from this conda environment.
-PYTHON_TOOLS ?= $(HOME)/anaconda3/envs/py3.11/bin
+PYTHON_TOOLS ?= $(HOME)/anaconda3/envs/dev-python/bin
 
 MAX_LINE_LENGTH = 120
 

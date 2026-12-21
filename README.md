@@ -112,6 +112,6 @@ only the last step fails. Then push the change here and run `make fetch_tools` i
 `make -k -j ci`, run here, checks the files of this repository, and runs before each commit of it. It formats the Julia
 files with JuliaFormatter and `reflow.py`, and the Python files with isort and black. Then it checks that every file is
 ASCII, that the Julia files fit the line width, the Python files with flake8, mypy and pylint, and the shell scripts
-with shellcheck. The Python checks follow `~/data/src/PYTHON_RULES.md`. The checkers come from the `py3.11` conda
+with shellcheck. The Python checks follow `~/data/src/PYTHON_RULES.md`. The checkers come from the `dev-python` conda
 environment, and `PYTHON_TOOLS=<dir>` takes them from another directory. A package's `make format` skips `deps/`, so
 the tools are formatted only here.
