@@ -67,8 +67,9 @@ prints its code point and where it is. In a `.jl` file, that is `code`, a `strin
 Several processes share one NestedTests run, in a new directory under `.nested_tests`. Its name is the time and the
 host (e.g. `2026-11-25.14-03-07.n106`). Its claims, which take most of its file operations, are on the local disk,
 under `/tmp/$USER/nested_tests`. So are the processes' compile traces, from which the run writes `compiles.tsv`: what
-compiled while the tests ran, which the precompiled workloads don't cover. `METACELLS_TRACE_COMPILE=<dir>` puts the
-traces in `<dir>` instead, for serial runs too. `deps/test.sh <prefix>...` runs only the tests with these prefixes.
+compiled while the tests ran, which the precompiled workloads don't cover. `METACELLS_TRACE_COMPILE=<base>` writes the
+traces as `<base>.<pid>.jl` instead, for serial runs too. `deps/test.sh <prefix>...` runs only the tests with these
+prefixes.
 `deps/test.sh -c .nested_tests/<run>` continues a failed run on the same machine, and runs only the tests which didn't
 pass in it. After either, the next build runs all the tests again.
 
