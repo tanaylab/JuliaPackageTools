@@ -83,9 +83,9 @@ follows the packages. `julia pin_tools.jl ~/data/src`, run here, moves the pins 
 together with all the packages there which use these tools, their tests and the other tools. `tools_users.sh` lists
 these packages: each directory, one or two levels down, with a `deps/tools_version`, in the main checkout of its
 repository. Commit the change here, then run `./fetch_all.sh ~/data/src`, also here. It runs `fetch_tools.sh` in each
-of these packages, and then moves each of their manifests to the new pins. A plain resolve can't do that, since it keeps
-the versions the manifest already has. The packages' own dependencies are not pinned. `Pkg.update()` in the workspace
-moves them.
+of these packages, and then moves each of their manifests to the new pins. It moves the other packages of a manifest
+only as far as the new pins need. A plain resolve can't do that, since it keeps the versions the manifest already has.
+The packages' own dependencies are not pinned. `Pkg.update()` in the workspace moves them.
 
 The packages are developed side by side in one directory, which is itself a workspace over all of them. They then share
 one `Manifest.toml`, so a package is compiled once for itself and for every package which uses it. A worktree of a
