@@ -53,6 +53,11 @@ preset, without the style rules `bare_using` and `string_concat_style`. A `# NOL
 findings, and an unused `# NOLINT` is an error. An editor's language server looks for a `JuliaLint.toml` from the source
 file upward instead, so it shows the default rules.
 
+`make format` formats the Julia files with JuliaFormatter and `reflow.py`, which rewraps comments and docstrings. Then
+it lists each line longer than 120 columns, in the Julia files and in the files which `make ascii` checks. A line may
+be longer if it has a run of 80 non-space characters (a long name), or if only its trailing markers (e.g.
+`# UNTESTED`) make it longer. So may a doctest's output line, and a table row. It is a stage of `make ci`.
+
 `make ascii` lists each line with a non-ASCII character. It checks the tracked text files of `src`, `test` and
 `docs/src`, in any language, and the top-level `.md` files. A generated file is exempt when the package's
 `.gitattributes` marks it `linguist-generated` (e.g. `test/expected/** linguist-generated`). For each character, it
@@ -112,7 +117,7 @@ only the last step fails. Then push the change here and run `make fetch_tools` i
 
 `make -k -j ci`, run here, checks the files of this repository, and runs before each commit of it. It formats the Julia
 files with JuliaFormatter and `reflow.py`, and the Python files with isort and black. Then it checks that every file is
-ASCII, that the Julia files fit the line width, the Python files with flake8, mypy and pylint, and the shell scripts
+ASCII, that every file fits the line width, the Python files with flake8, mypy and pylint, and the shell scripts
 with shellcheck. The Python checks follow `~/data/src/PYTHON_RULES.md`. The checkers come from the `dev-python` conda
 environment, and `PYTHON_TOOLS=<dir>` takes them from another directory. A package's `make format` skips `deps/`, so
 the tools are formatted only here.

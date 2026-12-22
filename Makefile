@@ -38,11 +38,10 @@ format:
 ascii:
 	git grep -I --name-only -e '' | python3 ascii.py
 
-# Every tracked text file fits the line width. A Julia file may have a longer line which `reflow.py` allows.
+# Every tracked text file fits the line width, unless `reflow.py` allows a line to be longer.
 .PHONY: width
 width:
-	python3 reflow.py --check $(JL_FILES)
-	@if git grep -I -n -E '^.{$(MAX_LINE_LENGTH)}.' -- ':(exclude)*.jl'; then false; fi
+	git grep -I --name-only -e '' | xargs python3 reflow.py --check
 
 .PHONY: flake8
 flake8:
