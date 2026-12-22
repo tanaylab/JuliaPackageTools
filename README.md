@@ -45,8 +45,9 @@ active, so a normal installation from a registry is not affected.
 A package keeps the files it copies from another project in a top-level `vendored/` directory, and includes them
 from its own module. Its `.gitattributes` marks them `linguist-generated` (`vendored/** linguist-generated`), so
 `make ascii` skips them. The check of untested lines skips them too. The documentation doesn't require the docstrings
-of the modules they define, and its module graph leaves these modules out. Floss counts their `using` and `import`
-statements when it looks for unused dependencies.
+of the modules they define. A module which the package re-exports is the exception. The package re-exports a module
+when it exports a name which the module exports. The documentation's module graph leaves all these modules out. Floss
+counts their `using` and `import` statements when it looks for unused dependencies.
 
 `make lint` checks the package's sources with JuliaWorkspaces, under the rules in `deps/JuliaLint.toml`: the `strict`
 preset, without the style rules `bare_using` and `string_concat_style`. A `# NOLINT` comment on a line skips its
