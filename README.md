@@ -102,9 +102,12 @@ siblings and their compiled files. Add `COMMIT=<commit>` to check out another co
 
 A change to the dependencies of any project of the workspace makes the shared manifest stale. A worktree resolves only
 its own copy, so the shared one stays stale until a `Pkg.resolve()` in the workspace. `make shared_manifest` fails
-while it is stale, also in a worktree. It is a stage of `make ci`. The Python sessions load the manifest of the Julia
-environment of the conda environment `dev-python`, which develops the live packages too. The stage also fails
-while that manifest is stale. It skips that check if conda or this environment don't exist.
+while it is stale, also in a worktree. It is a stage of `make ci`. Julia's default environment (`@v#.#`) may develop
+the live packages too, for scripts which run with no project. The stage also fails while its manifest is stale. It
+skips that check if the environment has no manifest. A manifest is stale when the hash of its projects changed, or
+when a package it develops by path lists other dependencies than the manifest has for it. `Pkg.resolve()` keeps every
+registered package at its version, so the default environment is updated by `Pkg.develop` of its developed packages,
+with `preserve = Pkg.PRESERVE_TIERED`.
 
 `make remove_worktree TAG=<tag>` removes the worktree, and deletes the cache files Julia compiled for its projects. It
 refuses if the worktree has uncommitted changes, or if its `HEAD` is on no branch, local or remote. Add `FORCE=1` to
