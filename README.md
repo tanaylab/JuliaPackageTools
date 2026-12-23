@@ -96,9 +96,16 @@ The packages' own dependencies are not pinned. `Pkg.update()` in the workspace m
 
 The packages are developed side by side in one directory, which is itself a workspace over all of them. They then share
 one `Manifest.toml`, so a package is compiled once for itself and for every package which uses it. A worktree of a
-package needs its siblings beside it. `make worktree TAG=<tag>` creates a worktree of the package beside it (e.g.
-`DataAxesFormats.jl.gate`), with a copy of the shared manifest. It uses the live trees of its
-siblings and their compiled files. Add `COMMIT=<commit>` to check out another commit than `HEAD`.
+package needs its siblings beside it. `make worktree TAG=<tag>` creates a worktree of the package, with a copy of the
+shared manifest. It lives in a gate directory, `.gates/<package>.<tag>/<package>`, beside a link to each live tree of
+the directory of the packages. The worktree's usual name (e.g. `DataAxesFormats.jl.gate`) is a link to it. It uses
+the live trees of its siblings through these links, and their compiled files. Add `COMMIT=<commit>` to check out
+another commit than `HEAD`.
+
+A run in a gate directory has the gate directory as a depot, before the directory of the packages, and after
+`~/.julia` (`~/data/src/scripts/julia-depots.sh`). Julia then records the worktree's source files relative to the
+gate directory, as it records the live tree's relative to the directory of the packages. So once the worktree's
+commits land, the live tree loads the caches its gate compiled, with no compile of its own.
 
 A change to the dependencies of any project of the workspace makes the shared manifest stale. A worktree resolves only
 its own copy, so the shared one stays stale until a `Pkg.resolve()` in the workspace. `make shared_manifest` fails
@@ -109,9 +116,10 @@ when a package it develops by path lists other dependencies than the manifest ha
 registered package at its version, so the default environment is updated by `Pkg.develop` of its developed packages,
 with `preserve = Pkg.PRESERVE_TIERED`.
 
-`make remove_worktree TAG=<tag>` removes the worktree, and deletes the cache files Julia compiled for its projects. It
-refuses if the worktree has uncommitted changes, or if its `HEAD` is on no branch, local or remote. Add `FORCE=1` to
-remove it anyway. It deletes only the cache files of the `julia` it runs with.
+`make remove_worktree TAG=<tag>` removes the worktree. It refuses if the worktree has uncommitted changes, or if its
+`HEAD` is on no branch, local or remote. Add `FORCE=1` to remove it anyway. A worktree in a gate directory goes with
+its gate directory and its link, and its compiled files stay for the live tree. For a worktree beside the package, it
+deletes the cache files Julia compiled for its projects, those of the `julia` it runs with.
 
 `make fetch_tools` copies the files of this repository into the package's `deps/`. It also writes
 `deps/tools_version`, with the commit and a hash of each file. The last step of `make ci` verifies the files still
