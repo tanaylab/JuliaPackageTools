@@ -110,7 +110,10 @@ still name their source files by the path of the directory that compiled it. The
 starts with the path of its live tree, so the tests' coverage counts the methods of any copy. Each count goes to the
 current copy's `.cov` file of the same path within the repository. Floss and the code lines map a method of any copy
 to the current copy's file the same way. The loader checked that the copy's files have the same contents. A method of
-a file in no copy of the repository keeps its own file.
+a file in no copy of the repository keeps its own file. A cache compiled in any other copy of the repository (e.g. a
+spike's) also serves the package when the files are the same. Its methods would count for nothing. So
+`make precompile` loads the package as the stages do, and fails if a cache of such a copy serves it. Its message names
+the cache file to delete.
 
 A change to the dependencies of any project of the workspace makes the shared manifest stale. A worktree resolves only
 its own copy, so the shared one stays stale until a `Pkg.resolve()` in the workspace. `make shared_manifest` fails
