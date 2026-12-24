@@ -97,7 +97,7 @@ The packages' own dependencies are not pinned. `Pkg.update()` in the workspace m
 The packages are developed side by side in one directory, which is itself a workspace over all of them. They then share
 one `Manifest.toml`, so a package is compiled once for itself and for every package which uses it. A worktree of a
 package needs its siblings beside it. `make worktree TAG=<tag>` creates a worktree of the package, with a copy of the
-shared manifest. It lives in a gate directory, `.gates/<package>.<tag>/<package>`, beside a link to each live tree of
+shared manifest. It lives in a gate directory, `<package>.gates/<tag>/<package>`, beside a link to each live tree of
 the directory of the packages. The worktree's usual name (e.g. `DataAxesFormats.jl.gate`) is a link to it. It uses
 the live trees of its siblings through these links, and their compiled files. Add `COMMIT=<commit>` to check out
 another commit than `HEAD`.
@@ -106,9 +106,10 @@ A run in a gate directory has the gate directory as a depot, before the director
 `~/.julia` (`~/data/src/scripts/julia-depots.sh`). Julia then records the worktree's source files relative to the
 gate directory, as it records the live tree's relative to the directory of the packages. So once the worktree's
 commits land, the live tree loads the caches its gate compiled, with no compile of its own. A compiled file's methods
-still name their source files by the path of the directory that compiled it. The coverage of the tests and floss
-match these paths against the package's own files. So `make precompile` compiles the package itself again, both
-ways, unless its compiled files came from its own directory.
+still name their source files by the path of the directory that compiled it. The path of every copy of the package
+starts with the path of the live package, so the tests' coverage counts the methods of any copy. Each count goes to
+the package's own `.cov` file of the same path within the package. Floss and the code lines map a method of any copy
+to the package's own file the same way. The loader checked that the copy's files have the same contents.
 
 A change to the dependencies of any project of the workspace makes the shared manifest stale. A worktree resolves only
 its own copy, so the shared one stays stale until a `Pkg.resolve()` in the workspace. `make shared_manifest` fails

@@ -6,34 +6,27 @@ set -e -o pipefail
 # workspace (`Base.Precompilation` collects the members of the root workspace only). Pkg's automatic precompile is off,
 # so it doesn't compile the package one way before the call that compiles it both ways at once.
 #
-# A cache serves any directory with the same files, but its methods keep the path of the directory that compiled it.
-# The coverage of the tests and floss match these paths against the package's own files. So the package itself is
-# compiled again, both ways, unless its cache was compiled in this directory. Each way compiles in a process started
-# with its flags. A compile started from this process fails for the tests' flags, because the modules it loaded were
-# compiled without them.
+# Pkg writes a `[sources]` path of a project relative to the real paths. In a gate directory the sibling packages are
+# links, so Pkg would rewrite these paths. The project files are put back as they were after the Pkg calls.
 # shellcheck disable=SC2016
 JULIA_PKG_PRECOMPILE_AUTO=0 julia --project=. -e '
 using Pkg
 using TOML
-Pkg.resolve()
-Pkg.instantiate()
+projects = vcat(["."], TOML.parsefile("Project.toml")["workspace"]["projects"])
+project_files = [joinpath(project, "Project.toml") for project in projects]
+project_texts = [read(project_file) for project_file in project_files]
 plain = `` => Base.CacheFlags()
 tests = `--check-bounds=yes` => Base.CacheFlags(; check_bounds = 1)
-for project in vcat(["."], TOML.parsefile("Project.toml")["workspace"]["projects"])
-    Pkg.activate(project)
-    Pkg.precompile(; configs = project in (".", "test") ? [plain, tests] : [plain])
-end
-package_name = TOML.parsefile("Project.toml")["name"]
-for (flags, _) in (plain, tests)
-    run(`$(Base.julia_cmd()) $(flags) --startup-file=no --compiled-modules=strict --project=. -e "
-        using $(package_name)
-        files = [String(method.file) for name in names($(package_name); all = true)
-                 if getfield($(package_name), name) isa Function
-                 for method in methods(getfield($(package_name), name)) if method.module == $(package_name)]
-        if !all(file -> startswith(file, pwd()), files)
-            cache_files = Base.compilecache(Base.PkgId($(package_name)))
-            cache_files isa Tuple || error(string(\"failed to compile $(package_name): \", cache_files))
-        end
-    "`)
+try
+    Pkg.resolve()
+    Pkg.instantiate()
+    for project in projects
+        Pkg.activate(project)
+        Pkg.precompile(; configs = project in (".", "test") ? [plain, tests] : [plain])
+    end
+finally
+    for (project_file, project_text) in zip(project_files, project_texts)
+        read(project_file) == project_text || write(project_file, project_text)
+    end
 end
 '
