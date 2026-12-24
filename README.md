@@ -34,9 +34,12 @@ Its `test/Project.toml` lists the package itself, from `..` (in `[sources]`). Th
 share one `Manifest.toml`, so every tool has one version, and the package and its dependencies are compiled once for
 all of them. The first stage of the build, `make precompile`, resolves the workspace and compiles each of the
 package's projects. The package and its tests are compiled for the plain flags and for the tests' `--check-bounds=yes`,
-and the tools for the plain flags. Every stage which loads the package runs after it, with `--compiled-modules=strict`,
-so a stage which would compile anything fails instead. Only Aqua's persistent tasks check compiles, a wrapper package
-of its own.
+and the tools for the plain flags. An extension whose triggers come from 2 projects (e.g. PlotlyDocumenter's
+PlotlyBaseExt, which the package's PlotlyBase triggers in the docs) is compiled by neither. So `make precompile` then
+loads the package with each tool environment which loads it (`aqua_env`, `document_env` and `jet_env`), and with all
+the environment's direct dependencies, which compiles these extensions. Every stage which loads the package runs after
+it, with `--compiled-modules=strict`, so a stage which would compile anything fails instead. Only Aqua's persistent
+tasks check compiles, a wrapper package of its own.
 
 The other packages of the lab which a package uses are given in its `[sources]` by their relative paths (e.g.
 `TanayLabUtilities = {path = "../TanayLabUtilities.jl"}`). These are used only when the package's own environment is
