@@ -100,9 +100,12 @@ The packages' own dependencies are not pinned. `Pkg.update()` in the workspace m
 The packages are developed side by side in one directory, which is itself a workspace over all of them. They then share
 one `Manifest.toml`, so a package is compiled once for itself and for every package which uses it. A worktree of a
 package needs its siblings beside it. `make worktree TAG=<tag>` creates a worktree of the package, with a copy of the
-shared manifest. It lives in a gate directory, `<package>.gates/<tag>/<package>`, beside a link to each live tree of
-the directory of the packages. The worktree's usual name (e.g. `DataAxesFormats.jl.gate`) is a link to it. It uses
-the live trees of its siblings through these links, and their compiled files. Add `COMMIT=<commit>` to check out
+shared manifest. It lives in a gate directory, `<package>.gates/<tag>/<package>`, beside a link to each other
+repository of the directory of the packages. The worktree's usual name (e.g. `DataAxesFormats.jl.gate`) is a link to
+it. It uses its siblings through these links, and their compiled files. A sibling's link leads to its worktree of the
+same tag if there is one, so a change across packages is gated with the worktree of each: create the worktree of the
+lowest package first. Once that worktree is removed, the same link leads to the live tree. Add `COMMIT=<commit>` to
+check out
 another commit than `HEAD`.
 
 A run in a gate directory has the gate directory as a depot, before the directory of the packages, and after
