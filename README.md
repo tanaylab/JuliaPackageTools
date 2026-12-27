@@ -15,6 +15,15 @@ every stage which can run. A package's `.gitignore` lists `deps/*.log`.
 Everything package-specific about the documentation is in the package's `docs/metadata.toml`. Package-only
 scripts stay in the package's own `deps/`, beside the shared ones.
 
+`make docs` builds the package's manual into `docs/v<version>`, which the package's `.gitignore` lists (`docs/v*/`),
+so no commit carries it. `make publish_docs`, after pushing a commit, publishes the manual its gate built to the
+branch `gh-pages` of the remote `origin`. The repository's GitHub pages serve that branch from its root. It holds the
+manual of each version in its own directory, `v<version>`, and an `index.html` which lists them. Each run replaces the
+manual of its version, and pushes the branch as a single commit, so the repository holds one copy of each version. It
+refuses a tree with changes, or a commit its upstream doesn't have as its head. The first run in a repository whose
+commit still has manuals in `docs` copies them into the branch. `PUBLISH_DOCS_DRY_RUN=1` makes the commit and lists
+its versions, without pushing it.
+
 A package's `Project.toml` makes it a workspace with its tests and its tools:
 
 ```toml
