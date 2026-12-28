@@ -8,6 +8,9 @@
 #   - `pages` - the documentation pages, in navigation order. This must list every `src/*.md` file.
 #   - `interlinks` - optional, a table of package names to `objects.inv` URLs for `DocumenterInterLinks`.
 #   - `linkcheck_ignore` - optional, the URLs the link check should skip (e.g. sites which refuse automated requests).
+#   - `search_size_threshold_warn` - optional, the size in bytes of the search index above which Documenter warns, as
+#     its `HTML` takes it (e.g. `1_048_576`). Left out, Documenter's default stays. A manual whose pages embed much
+#     data, which Documenter indexes for search, may need more.
 #
 # Every `src/assets/*.css` file is added to the HTML pages.
 
@@ -33,6 +36,12 @@ METADATA = TOML.parsefile(joinpath(PACKAGE_ROOT, "docs", "metadata.toml"))
 PAGES = METADATA["pages"]
 INTERLINKS = get(METADATA, "interlinks", Dict{String, Any}())
 LINKCHECK_IGNORE = get(METADATA, "linkcheck_ignore", String[])
+SEARCH_THRESHOLD = get(METADATA, "search_size_threshold_warn", nothing)
+if !(SEARCH_THRESHOLD === nothing || (SEARCH_THRESHOLD isa Integer && SEARCH_THRESHOLD > 0))
+    error("search_size_threshold_warn in docs/metadata.toml is not a positive number of bytes: $(SEARCH_THRESHOLD)")
+end
+# The keyword of `Documenter.HTML`, or none to keep Documenter's default (passing `nothing` would turn the warning off).
+SEARCH_OPTIONS = SEARCH_THRESHOLD === nothing ? (;) : (; search_size_threshold_warn = SEARCH_THRESHOLD)
 
 ASSETS_DIRECTORY = joinpath(PACKAGE_ROOT, "src", "assets")
 ASSETS = String[]
@@ -131,12 +140,14 @@ function make_documentation(; is_local::Bool)::Nothing
             repolink = "$(REPO)/blob/main{path}?plain=1#L{line}",
             prettyurls = false,
             size_threshold_warn = 200 * 2^10,
+            SEARCH_OPTIONS...,
             assets = ASSETS,
         )
     else
         build = joinpath(PACKAGE_ROOT, "docs", "build")
         sitename = "$(NAME).jl"
-        format = Documenter.HTML(; prettyurls = false, size_threshold_warn = 200 * 2^10, assets = ASSETS)
+        format =
+            Documenter.HTML(; prettyurls = false, size_threshold_warn = 200 * 2^10, SEARCH_OPTIONS..., assets = ASSETS)
     end
 
     plugins = isempty(INTERLINKS) ? Documenter.Plugin[] : [DocumenterInterLinks.InterLinks(INTERLINKS...)]
